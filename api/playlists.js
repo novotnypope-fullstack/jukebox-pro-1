@@ -1,54 +1,36 @@
-import express from "express";
+import express from 'express';
+import pool from '../db/index.js';
+import auth from '../middleware/auth.js';
 const router = express.Router();
-export default router;
-
-import {
-  createPlaylist,
-  getPlaylistById,
-  getPlaylists,
-} from "#db/queries/playlists";
-import { createPlaylistTrack } from "#db/queries/playlists_tracks";
-import { getTracksByPlaylistId } from "#db/queries/tracks";
-
-router.get("/", async (req, res) => {
-  const playlists = await getPlaylists();
-  res.send(playlists);
+router.use(auth);
+router.get('/', async (req, res) => {
+  const result = await pool.query('SELECT * FROM playlists WHERE user_id = $1', [req.user.id]);
+  res.json(result.rows);
 });
-
-router.post("/", async (req, res) => {
-  if (!req.body) return res.status(400).send("Request body is required.");
-
+router.post('/', async (req, res) => {
   const { name, description } = req.body;
-  if (!name || !description)
-    return res.status(400).send("Request body requires: name, description");
-
-  const playlist = await createPlaylist(name, description);
-  res.status(201).send(playlist);
+  const result = await pool.query('INSERT INTO playlists (name, description, user_id) VALUES ($1, $2, $3) RETURNING *', [name, description, req.user.id]);
+  res.status(201).json(result.rows[0]);
 });
-
-router.param("id", async (req, res, next, id) => {
-  const playlist = await getPlaylistById(id);
-  if (!playlist) return res.status(404).send("Playlist not found.");
-
-  req.playlist = playlist;
-  next();
+router.get('/:id', async (req, res) => {
+  const playlistResult = await pool.query('SELECT * FROM playlists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+  if (playlistResult.rows.length === 0) return res.status(403).json({ error: 'Forbidden' });
+  const tracksResult = await pool.query('SELECT t.* FROM tracks t JOIN playlists_tracks pt ON t.id = pt.track_id WHERE pt.playlist_id = $1', [req.params.id]);
+  const playlist = playlistResult.rows[0];
+  playlist.tracks = tracksResult.rows;
+  res.json(playlist);
 });
-
-router.get("/:id", (req, res) => {
-  res.send(req.playlist);
+router.get('/:id/tracks', async (req, res) => {
+  const owns = await pool.query('SELECT 1 FROM playlists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+  if (owns.rows.length === 0) return res.status(403).json({ error: 'Forbidden' });
+  const result = await pool.query('SELECT t.* FROM tracks t JOIN playlists_tracks pt ON t.id = pt.track_id WHERE pt.playlist_id = $1', [req.params.id]);
+  res.json(result.rows);
 });
-
-router.get("/:id/tracks", async (req, res) => {
-  const tracks = await getTracksByPlaylistId(req.playlist.id);
-  res.send(tracks);
-});
-
-router.post("/:id/tracks", async (req, res) => {
-  if (!req.body) return res.status(400).send("Request body is required.");
-
+router.post('/:id/tracks', async (req, res) => {
+  const owns = await pool.query('SELECT 1 FROM playlists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+  if (owns.rows.length === 0) return res.status(403).json({ error: 'Forbidden' });
   const { trackId } = req.body;
-  if (!trackId) return res.status(400).send("Request body requires: trackId");
-
-  const playlistTrack = await createPlaylistTrack(req.playlist.id, trackId);
-  res.status(201).send(playlistTrack);
+  await pool.query('INSERT INTO playlists_tracks (playlist_id, track_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [req.params.id, trackId]);
+  res.status(201).json({ message: 'Track added' });
 });
+export default router;
